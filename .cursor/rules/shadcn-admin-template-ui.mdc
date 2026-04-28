@@ -1,0 +1,16 @@
+---
+description: UI must align with next-shadcn-admin-dashboard template when adding or restoring components
+alwaysApply: true
+---
+
+# Admin dashboard UI source of truth
+
+This frontend is based on **[next-shadcn-admin-dashboard](https://github.com/arhamkhnz/next-shadcn-admin-dashboard)** (Next.js 16, Shadcn UI, Tailwind v4, same stack patterns).
+
+## When adding or restoring a component
+
+1. **Prefer the template** — If a deleted or new UI piece exists in the upstream repo (e.g. under `src/components/ui/` or feature folders there), copy or re-add it from that template and adapt paths/imports to this monorepo (`apps/frontend`).
+2. **If the template does not include it** — Implement it locally in the **same visual and code style** as the template: Radix/shadcn patterns, `cn()`, Tailwind tokens from `globals.css`, typography/spacing consistent with existing dashboard panels and `components/ui/*`.
+3. **Do not** introduce a divergent design system (different primitive APIs or styling conventions) unless the product explicitly requires it.
+
+Unused components may be removed when unreferenced; recovery should follow steps 1–2 above.

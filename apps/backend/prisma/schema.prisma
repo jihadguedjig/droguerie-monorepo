@@ -1,0 +1,586 @@
+// Droguerie ERP/POS — MySQL (money Decimal 18,2 | qty Decimal 18,3)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum SystemRole {
+  ADMIN
+  MANAGER
+  CASHIER
+}
+
+enum DocumentStatus {
+  DRAFT
+  VALIDATED
+  CANCELLED
+}
+
+enum SaleDocumentType {
+  POS_TICKET
+  INVOICE
+  CUSTOMER_ORDER
+  DELIVERY_NOTE
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  CHEQUE
+  TRANSFER
+  CREDIT
+}
+
+enum StockMovementType {
+  PURCHASE_IN
+  SALE_OUT
+  ADJUSTMENT
+  PURCHASE_RETURN_OUT
+  SALE_RETURN_IN
+}
+
+enum StockReferenceType {
+  PURCHASE
+  SALE
+  MANUAL
+}
+
+enum ClientLedgerType {
+  SALE_CHARGE
+  PAYMENT
+  CREDIT_NOTE
+  ADJUSTMENT
+}
+
+enum SupplierLedgerType {
+  PURCHASE_CHARGE
+  PAYMENT
+  DEBIT_NOTE
+  ADJUSTMENT
+}
+
+enum ChequeDirection {
+  RECEIVED
+  ISSUED
+}
+
+enum ChequeStatus {
+  PENDING
+  DEPOSITED
+  CLEARED
+  BOUNCED
+}
+
+enum DocumentScope {
+  SALE_TICKET
+  SALE_INVOICE
+  SALE_ORDER
+  SALE_DELIVERY
+  PURCHASE
+  /// Facture client officielle (regroupe une ou plusieurs ventes validées)
+  FORMAL_INVOICE
+}
+
+enum CashSessionStatus {
+  OPEN
+  CLOSED
+}
+
+enum CashMovementType {
+  SALE_IN
+  CLIENT_PAYMENT_IN
+  SUPPLIER_PAYMENT_OUT
+  EXPENSE_OUT
+  ADJUSTMENT
+}
+
+model Company {
+  id        String   @id @default(cuid())
+  name      String
+  legalName String?
+  /// ICE / identifiant commun de l’entreprise
+  taxId     String?
+  /// Registre de commerce
+  rc        String?
+  /// Identifiant fiscal (IF)
+  fiscalIf  String?
+  /// Numéro de patente
+  patent    String?
+  address   String?
+  phone     String?
+  website   String?  @db.VarChar(512)
+  /// URL relative API media ou absolue — logo en-tête documents / UI
+  logoUrl   String?  @db.VarChar(2048)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  documentSequences DocumentSequence[]
+  sales             Sale[]
+  purchases         Purchase[]
+  formalInvoices    FormalInvoice[]
+}
+
+model DocumentSequence {
+  id         String        @id @default(cuid())
+  companyId  String
+  company    Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  scope      DocumentScope
+  prefix     String        @default("")
+  nextNumber Int           @default(1)
+  year       Int
+  updatedAt  DateTime      @updatedAt
+
+  @@unique([companyId, scope, year])
+}
+
+/// Droit applicatif (clé stable pour contrôles API / UI).
+model AppPermission {
+  id        String           @id @default(cuid())
+  key       String           @unique
+  label     String
+  groupKey  String           @default("general")
+  sortOrder Int              @default(0)
+  grants    RolePermission[]
+}
+
+/// Droits effectifs par rôle métier (`SystemRole`), hors ADMIN (ADMIN = tous les droits en code).
+model RolePermission {
+  id             String        @id @default(cuid())
+  role           SystemRole
+  permissionId   String
+  permission     AppPermission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([role, permissionId])
+  @@index([role])
+}
+
+model User {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  passwordHash String
+  displayName  String
+  role         SystemRole @default(CASHIER)
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  cashSessionsOpened CashSession[] @relation("SessionOpenedBy")
+  cashSessionsClosed CashSession[] @relation("SessionClosedBy")
+  salesCreated       Sale[]         @relation("SaleCreatedBy")
+}
+
+model Client {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  phone       String?
+  email       String?
+  address     String?
+  /// COMPTOIR | REGULIER | CREDIT | SOCIETE (anciens : PARTICULIER, PROFESSIONNEL, AUTRE)
+  clientType  String?
+  /// Identifiant Commun de l’Entreprise (Maroc)
+  ice         String?
+  creditLimit Decimal  @default(0) @db.Decimal(18, 2)
+  balance     Decimal  @default(0) @db.Decimal(18, 2)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  sales           Sale[]
+  payments        ClientPayment[]
+  creditMovements ClientCreditMovement[]
+  formalInvoices FormalInvoice[]
+}
+
+model ClientPayment {
+  id        String   @id @default(cuid())
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  amount    Decimal  @db.Decimal(18, 2)
+  method    PaymentMethod
+  paidAt    DateTime @default(now())
+  reference String?
+  notes     String?  @db.Text
+  /// Photo chèque / reçu carte ou virement (URL API media)
+  proofImageUrl String? @db.VarChar(2048)
+  createdAt DateTime @default(now())
+
+  creditMovements ClientCreditMovement[]
+}
+
+model ClientCreditMovement {
+  id             String          @id @default(cuid())
+  clientId       String
+  client         Client          @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  type           ClientLedgerType
+  amount         Decimal         @db.Decimal(18, 2)
+  occurredAt     DateTime        @default(now())
+  memo           String?
+  saleId         String?
+  sale           Sale?           @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  clientPaymentId String?        @unique
+  clientPayment   ClientPayment? @relation(fields: [clientPaymentId], references: [id], onDelete: SetNull)
+
+  @@index([clientId, occurredAt])
+}
+
+model Supplier {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  phone     String?
+  email     String?
+  address   String?
+  ice       String?
+  balance   Decimal  @default(0) @db.Decimal(18, 2)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  purchases       Purchase[]
+  payments        SupplierPayment[]
+  creditMovements SupplierCreditMovement[]
+}
+
+model SupplierPayment {
+  id         String   @id @default(cuid())
+  supplierId String
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  amount     Decimal  @db.Decimal(18, 2)
+  method     PaymentMethod
+  paidAt     DateTime @default(now())
+  reference  String?
+  notes      String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  creditMovements SupplierCreditMovement[]
+}
+
+model SupplierCreditMovement {
+  id                String             @id @default(cuid())
+  supplierId        String
+  supplier          Supplier           @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  type              SupplierLedgerType
+  amount            Decimal            @db.Decimal(18, 2)
+  occurredAt        DateTime           @default(now())
+  memo              String?
+  purchaseId        String?
+  purchase          Purchase?          @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  supplierPaymentId String?            @unique
+  supplierPayment   SupplierPayment?   @relation(fields: [supplierPaymentId], references: [id], onDelete: SetNull)
+
+  @@index([supplierId, occurredAt])
+}
+
+model Category {
+  id        String    @id @default(cuid())
+  name      String
+  /// URL absolue, ou chemin API upload ex. /api/v1/media/categories/{uuid}.jpg
+  imageUrl  String?   @db.VarChar(2048)
+  parentId  String?
+  parent    Category? @relation("CatTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children  Category[] @relation("CatTree")
+  products  Product[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+model Product {
+  id               String           @id @default(cuid())
+  sku              String           @unique
+  name             String
+  /// URL absolue, ou chemin API upload ex. /api/v1/media/products/{uuid}.jpg
+  imageUrl         String?          @db.VarChar(2048)
+  description      String?          @db.Text
+  categoryId       String?
+  category         Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  unitsPerSale     Decimal          @default(1) @db.Decimal(18, 6)
+  costPrice        Decimal          @default(0) @db.Decimal(18, 2)
+  defaultSalePrice Decimal          @default(0) @db.Decimal(18, 2)
+  taxRate          Decimal          @default(0) @db.Decimal(5, 2)
+  minStock         Decimal?         @db.Decimal(18, 3)
+  isActive         Boolean          @default(true)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  barcodes      ProductBarcode[]
+  stocks        Stock[]
+  movements     StockMovement[]
+  purchaseItems PurchaseItem[]
+  saleItems     SaleItem[]
+  formalInvoiceLines FormalInvoiceLine[]
+}
+
+model ProductBarcode {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  barcode   String  @unique
+  isPrimary Boolean @default(false)
+
+  @@index([productId])
+}
+
+model Warehouse {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  isDefault Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  stocks        Stock[]
+  movements     StockMovement[]
+  purchaseItems PurchaseItem[]
+  saleItems     SaleItem[]
+  purchases     Purchase[]
+  sales         Sale[]
+}
+
+model Stock {
+  id          String    @id @default(cuid())
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  quantity    Decimal   @default(0) @db.Decimal(18, 3)
+
+  @@unique([productId, warehouseId])
+}
+
+model StockMovement {
+  id            String             @id @default(cuid())
+  productId     String
+  product       Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouseId   String
+  warehouse     Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  type          StockMovementType
+  quantity      Decimal            @db.Decimal(18, 3)
+  referenceType StockReferenceType
+  referenceId   String
+  occurredAt    DateTime           @default(now())
+  note          String?
+
+  @@index([productId, warehouseId])
+}
+
+model Purchase {
+  id             String         @id @default(cuid())
+  companyId      String
+  company        Company        @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  supplierId     String
+  supplier       Supplier       @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  warehouseId    String
+  warehouse      Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  status         DocumentStatus @default(DRAFT)
+  documentNumber String?        @unique
+  orderedAt      DateTime       @default(now())
+  subtotal       Decimal        @default(0) @db.Decimal(18, 2)
+  taxTotal       Decimal        @default(0) @db.Decimal(18, 2)
+  grandTotal     Decimal        @default(0) @db.Decimal(18, 2)
+  amountPaid     Decimal        @default(0) @db.Decimal(18, 2)
+  notes          String?        @db.Text
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  items             PurchaseItem[]
+  supplierMovements SupplierCreditMovement[]
+}
+
+model PurchaseItem {
+  id          String    @id @default(cuid())
+  purchaseId  String
+  purchase    Purchase  @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  quantity    Decimal   @db.Decimal(18, 3)
+  unitCost    Decimal   @db.Decimal(18, 2)
+  taxRate     Decimal   @default(0) @db.Decimal(5, 2)
+  lineTotal   Decimal   @db.Decimal(18, 2)
+}
+
+model Sale {
+  id             String           @id @default(cuid())
+  companyId      String
+  company        Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  clientId       String?
+  client         Client?          @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  warehouseId    String
+  warehouse      Warehouse        @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  /// Utilisateur ayant créé le brouillon (POS / caisse)
+  createdById    String?
+  createdBy      User?            @relation("SaleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  documentType   SaleDocumentType
+  status         DocumentStatus   @default(DRAFT)
+  documentNumber String?          @unique
+  issuedAt       DateTime         @default(now())
+  subtotal       Decimal          @default(0) @db.Decimal(18, 2)
+  taxTotal       Decimal          @default(0) @db.Decimal(18, 2)
+  grandTotal     Decimal          @default(0) @db.Decimal(18, 2)
+  amountPaid     Decimal          @default(0) @db.Decimal(18, 2)
+  notes          String?          @db.Text
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  items         SaleItem[]
+  payments      SalePayment[]
+  clientLedgers ClientCreditMovement[]
+  formalInvoiceLines FormalInvoiceLine[]
+  formalInvoiceSources FormalInvoiceSale[]
+
+  @@index([createdById])
+}
+
+model SaleItem {
+  id          String    @id @default(cuid())
+  saleId      String
+  sale        Sale      @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  quantity    Decimal   @db.Decimal(18, 3)
+  unitPrice   Decimal   @db.Decimal(18, 2)
+  discount    Decimal   @default(0) @db.Decimal(18, 2)
+  taxRate     Decimal   @default(0) @db.Decimal(5, 2)
+  lineTotal   Decimal   @db.Decimal(18, 2)
+
+  formalInvoiceLines FormalInvoiceLine[]
+}
+
+/// Facture client (document légal HT / TVA / TTC), alimentée depuis une ou plusieurs ventes validées.
+model FormalInvoice {
+  id              String         @id @default(cuid())
+  companyId       String
+  company         Company        @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  clientId        String
+  client          Client         @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  documentNumber  String?        @unique
+  status          DocumentStatus @default(VALIDATED)
+  /// Date de facturation (affichée sur le PDF)
+  issuedAt        DateTime       @default(now())
+  subtotalHt      Decimal        @default(0) @db.Decimal(18, 2)
+  taxTotal        Decimal        @default(0) @db.Decimal(18, 2)
+  grandTotalTtc   Decimal        @default(0) @db.Decimal(18, 2)
+  notes           String?        @db.Text
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  lines        FormalInvoiceLine[]
+  sourceSales  FormalInvoiceSale[]
+
+  @@index([companyId, issuedAt])
+}
+
+model FormalInvoiceLine {
+  id           String        @id @default(cuid())
+  invoiceId  String
+  invoice      FormalInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  saleId       String?
+  sale         Sale?         @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  saleItemId   String?       @unique
+  saleItem     SaleItem?     @relation(fields: [saleItemId], references: [id], onDelete: SetNull)
+  productId    String
+  product      Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  label        String
+  sku          String
+  quantity     Decimal       @db.Decimal(18, 3)
+  unitPriceHt  Decimal       @db.Decimal(18, 2)
+  discount     Decimal       @default(0) @db.Decimal(18, 2)
+  taxRate      Decimal       @db.Decimal(5, 2)
+  lineHt       Decimal       @db.Decimal(18, 2)
+  lineTax      Decimal       @db.Decimal(18, 2)
+  lineTtc      Decimal       @db.Decimal(18, 2)
+
+  @@index([invoiceId])
+}
+
+model FormalInvoiceSale {
+  invoiceId String
+  saleId    String
+  invoice   FormalInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  sale      Sale          @relation(fields: [saleId], references: [id], onDelete: Restrict)
+
+  @@id([invoiceId, saleId])
+}
+
+model SalePayment {
+  id        String        @id @default(cuid())
+  saleId    String
+  sale      Sale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  method    PaymentMethod
+  amount    Decimal       @db.Decimal(18, 2)
+  reference String?
+  createdAt DateTime      @default(now())
+}
+
+model CashRegister {
+  id       String        @id @default(cuid())
+  code     String        @unique
+  name     String
+  isActive Boolean       @default(true)
+  sessions CashSession[]
+}
+
+model CashSession {
+  id             String            @id @default(cuid())
+  cashRegisterId String
+  cashRegister   CashRegister      @relation(fields: [cashRegisterId], references: [id], onDelete: Cascade)
+  openedById     String
+  openedBy       User              @relation("SessionOpenedBy", fields: [openedById], references: [id], onDelete: Restrict)
+  closedById     String?
+  closedBy       User?             @relation("SessionClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
+  openedAt       DateTime          @default(now())
+  closedAt       DateTime?
+  openingFloat   Decimal           @default(0) @db.Decimal(18, 2)
+  status         CashSessionStatus @default(OPEN)
+
+  movements CashMovement[]
+}
+
+model CashMovement {
+  id            String           @id @default(cuid())
+  cashSessionId String
+  cashSession   CashSession      @relation(fields: [cashSessionId], references: [id], onDelete: Cascade)
+  type          CashMovementType
+  amount        Decimal          @db.Decimal(18, 2)
+  occurredAt    DateTime         @default(now())
+  memo          String?
+}
+
+model ExpenseCategory {
+  id       String    @id @default(cuid())
+  name     String    @unique
+  expenses Expense[]
+}
+
+model Expense {
+  id          String          @id @default(cuid())
+  categoryId  String
+  category    ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  amount      Decimal         @db.Decimal(18, 2)
+  description String
+  spentAt     DateTime        @default(now())
+  createdAt   DateTime        @default(now())
+}
+
+model Cheque {
+  id        String          @id @default(cuid())
+  direction ChequeDirection
+  status    ChequeStatus    @default(PENDING)
+  bankName  String?
+  number    String
+  amount    Decimal         @db.Decimal(18, 2)
+  issueDate DateTime        @default(now())
+  dueDate   DateTime?
+  memo      String?
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+}

@@ -1,0 +1,27 @@
+FROM node:20-alpine
+
+WORKDIR /app
+RUN corepack enable
+
+# Copy root config
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/backend/package.json apps/backend/package.json
+COPY apps/frontend/package.json apps/frontend/package.json
+
+# Install deps
+RUN pnpm install --frozen-lockfile
+
+# Copy full project
+COPY . .
+
+# Prisma generate
+RUN pnpm --filter backend prisma generate
+
+# Build backend
+RUN pnpm --filter backend build
+
+# Expose Dokploy port
+EXPOSE 4040
+
+# Start with migration
+CMD sh -c "pnpm --filter backend prisma migrate deploy && pnpm --filter backend start"

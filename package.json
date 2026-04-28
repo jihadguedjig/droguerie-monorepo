@@ -1,0 +1,16 @@
+{
+  "name": "droguerie-monorepo",
+  "private": true,
+  "packageManager": "pnpm@10.18.3",
+  "scripts": {
+    "dev": "pnpm -r --parallel run dev",
+    "dev:web": "pnpm --filter frontend dev",
+    "dev:api": "pnpm --filter backend start:dev",
+    "build": "pnpm -r run build",
+    "start": "pnpm --parallel --filter backend --filter frontend start",
+    "lint": "pnpm -r run lint"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["@prisma/client", "prisma", "@prisma/engines"]
+  }
+}
